@@ -6,7 +6,12 @@
 //  - WindowBuilder에서 쓸 수 있도록 매개변수 없는 생성자를 두고, 게임 화면(view)은 setView()로 나중에 연결한다.
 //  - 4주차: 받은 선분을 "누가 그렸는지"와 함께 목록(strokes)에도 저장한다.
 //    게임 중 "/clear 이름"을 받으면 그 사람의 선분만 목록에서 빼고, 남은 선분으로 그림을 처음부터 다시 그린다.
+//  - 5주차: 선분 목록 대신 "사람별 층(투명한 그림)"으로 바꿨다.
+//    대기실 낙서는 바탕 그림(base)에, 게임 중 선은 그린 사람의 층에 그리고, 화면에는 바탕 → 층을 처음 그린 순서대로 겹쳐 보인다.
+//    게임 중 지우개(흰 선)는 그 사람 층에서만 지우므로 다른 사람 그림은 지워지지 않는다. 대기실 지우개는 예전처럼 흰색으로 덮는다.
+//    "/clear 이름"은 그 사람 층을 통째로 버리면 된다.
 
+import java.awt.AlphaComposite;
 import java.awt.BasicStroke;
 import java.awt.Color;
 import java.awt.Dimension;
@@ -16,8 +21,8 @@ import java.awt.RenderingHints;
 import java.awt.event.MouseAdapter;
 import java.awt.event.MouseEvent;
 import java.awt.image.BufferedImage;
-import java.util.ArrayList;
-import java.util.List;
+import java.util.LinkedHashMap;
+import java.util.Map;
 
 import javax.swing.JPanel;
 
@@ -28,7 +33,7 @@ public class DrawPanel extends JPanel {
     public static final int CANVAS_H = 420;
     public static final int ERASER_WIDTH = 20;  // 지우개 = 흰색 굵은 선
 
-    private BufferedImage canvas;               // 지금까지 그린 그림 전체
+    private BufferedImage base;                 // 바탕 그림: 흰 바탕 + 대기실 낙서 (5주차, 예전 canvas)
     private LiarMindClientView view;            // 서버로 보낼 때 view.SendMessage() 사용
 
     // 지금 고른 도구 (게임 화면의 색상·굵기 버튼이 바꾼다)
@@ -41,15 +46,10 @@ public class DrawPanel extends JPanel {
 
     private int lastX, lastY;                   // 직전 마우스 위치 (선분의 시작점)
 
-    // 4주차: 지금까지 받은 선분 목록 (그린 사람, 좌표, 색, 굵기). "내 그림 지우기" 때 다시 그리는 데 쓴다
-    private static class Stroke {
-        final String owner;                     // 그린 사람 (대기실 낙서처럼 모르면 null)
-        final int x1, y1, x2, y2, rgb, w;
-        Stroke(String owner, int x1, int y1, int x2, int y2, int rgb, int w) {
-            this.owner = owner; this.x1 = x1; this.y1 = y1; this.x2 = x2; this.y2 = y2; this.rgb = rgb; this.w = w;
-        }
-    }
-    private final List<Stroke> strokes = new ArrayList<>();
+    // 5주차: 게임 중 사람별 층 (투명 바탕 그림). 처음 그린 순서대로 쌓이므로 LinkedHashMap
+    // 같은 /draw를 같은 순서로 받으므로 모든 화면에서 층의 순서와 내용이 같다
+    private final Map<String, BufferedImage> layers = new LinkedHashMap<>();
+    private static final int WHITE = 0xFFFFFF;  // 지우개 색 (흰 선 = 지우개)
 
     /**
      * Create the panel.
@@ -58,7 +58,7 @@ public class DrawPanel extends JPanel {
         setPreferredSize(new Dimension(CANVAS_W, CANVAS_H));
         setBackground(Color.WHITE);
 
-        canvas = new BufferedImage(CANVAS_W, CANVAS_H, BufferedImage.TYPE_INT_RGB);
+        base = new BufferedImage(CANVAS_W, CANVAS_H, BufferedImage.TYPE_INT_RGB);
         clearImage();
 
         MouseAdapter mouse = new MouseAdapter() {
@@ -99,6 +99,10 @@ public class DrawPanel extends JPanel {
         this.eraser = false; // 색을 고르면 지우개는 꺼진다
     }
 
+    public Color getPenColor() {
+        return penColor;
+    }
+
     public void setPenWidth(int width) {
         this.penWidth = width;
     }
@@ -131,56 +135,72 @@ public class DrawPanel extends JPanel {
 
     // 서버에서 받은 /draw를 그린다 (EDT에서 호출)
     // owner: 그린 사람. 게임 중에는 지금 차례인 사람만 그릴 수 있으므로 게임 화면이 /turn으로 받은 이름을 넘겨 준다
+    //        대기실 낙서는 null → 바탕 그림에 그대로 그린다 (흰 선은 흰색으로 덮음 = 예전 지우개)
     public void drawLine(String owner, int x1, int y1, int x2, int y2, int rgb, int w) {
-        Stroke s = new Stroke(owner, x1, y1, x2, y2, rgb, w);
-        strokes.add(s);
-        Graphics2D g = canvas.createGraphics();
-        paintStroke(g, s);
+        Graphics2D g;
+        if (owner == null) {
+            g = base.createGraphics();
+            g.setColor(new Color(rgb));
+        } else {
+            BufferedImage layer = layers.get(owner);
+            if (layer == null) { // 이 사람이 처음 그리면 투명한 층을 새로 만들어 맨 위에 쌓는다
+                layer = new BufferedImage(CANVAS_W, CANVAS_H, BufferedImage.TYPE_INT_ARGB);
+                layers.put(owner, layer);
+            }
+            g = layer.createGraphics();
+            if (rgb == WHITE) {
+                // 5주차: 게임 중 지우개는 흰색으로 덮지 않고 이 사람 층의 그림만 투명하게 지운다
+                g.setComposite(AlphaComposite.DstOut);
+                g.setColor(Color.BLACK); // DstOut은 색이 아니라 불투명한 정도만 쓴다
+            } else {
+                g.setColor(new Color(rgb));
+            }
+        }
+        g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+        g.setStroke(new BasicStroke(w, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND)); // 끝이 둥글어야 선분 이음새가 매끄럽다
+        g.drawLine(x1, y1, x2, y2);
         g.dispose();
         repaint();
-    }
-
-    private void paintStroke(Graphics2D g, Stroke s) {
-        g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
-        g.setColor(new Color(s.rgb));
-        g.setStroke(new BasicStroke(s.w, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND)); // 끝이 둥글어야 선분 이음새가 매끄럽다
-        g.drawLine(s.x1, s.y1, s.x2, s.y2);
     }
 
     // 서버에서 받은 /clear: 전부 지우기 (EDT에서 호출)
     public void clearCanvas() {
-        strokes.clear();
+        layers.clear();
         clearImage();
         repaint();
     }
 
-    // 4주차: 서버에서 받은 "/clear 이름": 그 사람이 그린 선분만 지운다 (EDT에서 호출)
-    // 이미지에서는 특정 선만 떼어낼 수 없으므로, 목록에서 빼고 남은 선분을 받은 순서대로 처음부터 다시 그린다
-    // (그 사람이 지우개로 지운 자리도 같이 되돌아온다: 지우개도 그 사람이 그린 흰 선이기 때문)
+    // 서버에서 받은 "/clear 이름": 그 사람이 그린 선만 지운다 (EDT에서 호출)
+    // 5주차: 그 사람 층을 버리면 되므로 다시 그릴 필요가 없다
     public void clearOwner(String owner) {
-        strokes.removeIf(s -> owner.equals(s.owner));
-        clearImage();
-        Graphics2D g = canvas.createGraphics();
-        for (Stroke s : strokes) paintStroke(g, s);
-        g.dispose();
+        layers.remove(owner);
         repaint();
     }
 
     private void clearImage() {
-        Graphics2D g = canvas.createGraphics();
+        Graphics2D g = base.createGraphics();
         g.setColor(Color.WHITE);
         g.fillRect(0, 0, CANVAS_W, CANVAS_H);
         g.dispose();
     }
 
-    // 4주차 그림 저장용
+    // 지금 화면에 보이는 그림 한 장 (바탕 + 층). 그림 저장이나 테스트에서 쓴다
     public BufferedImage getCanvas() {
-        return canvas;
+        BufferedImage all = new BufferedImage(CANVAS_W, CANVAS_H, BufferedImage.TYPE_INT_RGB);
+        Graphics2D g = all.createGraphics();
+        paintLayers(g);
+        g.dispose();
+        return all;
+    }
+
+    private void paintLayers(Graphics g) {
+        g.drawImage(base, 0, 0, null);
+        for (BufferedImage layer : layers.values()) g.drawImage(layer, 0, 0, null);
     }
 
     @Override
     protected void paintComponent(Graphics g) {
         super.paintComponent(g);
-        g.drawImage(canvas, 0, 0, null); // 쌓아 둔 그림 한 장만 그린다
+        paintLayers(g); // 바탕 위에 사람별 층을 처음 그린 순서대로 겹친다
     }
 }

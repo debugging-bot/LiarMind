@@ -2,6 +2,7 @@
 // WindowBuilder의 Design 탭에서 게임 화면에 보이고, 이 파일 자체도 Design 탭으로 열어 배치를 바꿀 수 있게 별도 파일로 분리
 //  - 3주차에 추가한 점: 점수 표시(setScore), 그리는 사람 강조(setTurn)
 //  - 4주차에 추가한 점: 캐릭터 그림(setAvatar, 80×80, 파일이 없으면 닉네임 첫 글자), 준비 표시(setReady)
+//  - 5주차에 추가한 점: 이모티콘 그림 읽기(loadEmoji, 캐릭터 번호별 폴더)
 
 import java.awt.Color;
 import java.awt.Dimension;
@@ -32,7 +33,17 @@ public class ProfilePanel extends JPanel {
     // 파일이 없으면(GitHub에서 새로 받은 컴퓨터 등) null → 부르는 쪽이 글자로 대신 표시
     public static ImageIcon loadIcon(String folder, int number) {
         if (number < 1) return null;
-        String path = "images/" + folder + "/avatar" + number + ".png";
+        return loadPath("images/" + folder + "/avatar" + number + ".png");
+    }
+
+    // 5주차: 이모티콘 그림 "images/emoji/캐릭터번호/1~6.png" (채팅창용 64px), big이면 "images/emoji_big/..." (128px)
+    public static ImageIcon loadEmoji(boolean big, int avatar, int number) {
+        if (avatar < 1 || number < 1) return null;
+        return loadPath("images/" + (big ? "emoji_big" : "emoji") + "/" + avatar + "/" + number + ".png");
+    }
+
+    // 경로의 그림을 한 번만 읽어 둔다 (파일이 없으면 null)
+    private static ImageIcon loadPath(String path) {
         if (!ICON_CACHE.containsKey(path)) {
             ImageIcon icon = new ImageIcon(path);
             ICON_CACHE.put(path, icon.getIconWidth() > 0 ? icon : null); // 너비가 0 이하이면 파일을 못 찾은 것

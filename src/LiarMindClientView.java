@@ -13,10 +13,17 @@
 //                       /votestart 투표 창, /guessstart 라이어 정답 창, /result 결과 창, /score 점수 표시
 //  - 4주차에 추가한 점: 준비 버튼(/ready), 캐릭터 그림(/avatars, 파일이 없으면 글자), 동점 재투표 창(/votestart 후보),
 //                       게임 중에는 '내 그림 전체 지우기'(/clear 이름: 그린 사람의 선만 지움), 남은 시간 표시(javax.swing.Timer, 5초 이하 빨간색)
+//  - 5주차에 추가한 점: 이모티콘(/emo: 보내기 옆 버튼과 선택 창, 채팅창에 글자 두 줄 높이로, 프로필 칸 옆 둥근 말풍선 3초),
+//                       채팅창을 JTextPane으로 교체, '다른 색' 버튼(JColorChooser), 연한 하늘색 배경, 남은 시간을 크게 오른쪽 위에
+//                       (게임 중 지우개가 내 선만 지우는 것은 DrawPanel의 사람별 층)
 //  - WindowBuilder: 화면 배치는 모두 생성자 안에 setBounds로 작성해서 Design 탭에서 보이고 수정할 수 있다
 
 import java.awt.BorderLayout;
+import java.awt.Graphics2D;
+import java.awt.Image;
+import java.awt.image.BufferedImage;
 import java.awt.Color;
+import java.awt.Dimension;
 import java.awt.FlowLayout;
 import java.awt.Font;
 import java.awt.GridLayout;
@@ -38,21 +45,28 @@ import java.util.Set;
 import javax.swing.DefaultComboBoxModel;
 import javax.swing.ImageIcon;
 import javax.swing.JButton;
+import javax.swing.JColorChooser;
 import javax.swing.JComboBox;
 import javax.swing.JDialog;
 import javax.swing.JFrame;
 import javax.swing.JLabel;
+import javax.swing.JLayeredPane;
 import javax.swing.JOptionPane;
 import javax.swing.JPanel;
+import javax.swing.JPopupMenu;
 import javax.swing.JScrollPane;
-import javax.swing.JTextArea;
 import javax.swing.JTextField;
+import javax.swing.JTextPane;
 import javax.swing.SwingConstants;
 import javax.swing.SwingUtilities;
 import javax.swing.Timer;
 import javax.swing.border.EmptyBorder;
 import javax.swing.border.LineBorder;
 import javax.swing.border.TitledBorder;
+import javax.swing.text.BadLocationException;
+import javax.swing.text.SimpleAttributeSet;
+import javax.swing.text.StyleConstants;
+import javax.swing.text.StyledDocument;
 
 public class LiarMindClientView extends JFrame {
     private static final long serialVersionUID = 1L;
@@ -76,9 +90,11 @@ public class LiarMindClientView extends JFrame {
     private JButton btnMedium;
     private JButton btnThick;
     private JLabel lblTool;         // 지금 고른 도구 표시
-    private JTextArea textArea;     // 채팅 출력창 (4주차에 이모티콘용 JTextPane으로 교체)
+    private JTextPane textPane;     // 채팅 출력창 (5주차: 이모티콘 그림을 넣으려고 JTextArea에서 교체)
     private JTextField txtInput;
     private JButton btnSend;
+    private JButton btnEmoji;       // 이모티콘 선택 창 열기 (5주차, 보내기 옆)
+    private JButton btnMoreColor;   // 다른 색 고르기 (5주차, JColorChooser)
     private JLabel lblRounds;       // "바퀴 수" (3주차, 방장에게만 보임)
     private JComboBox<String> cmbRounds;
     private JButton btnStart;
@@ -97,6 +113,17 @@ public class LiarMindClientView extends JFrame {
     private ProfilePanel slot6;
     private ProfilePanel slot7;
     private ProfilePanel[] slots;   // 위 8개를 순서대로 담은 배열 (/users 처리용)
+
+    // 프로필 칸 옆 이모티콘 말풍선 8개 (5주차): 칸 번호와 같은 순서. 왼쪽 칸은 오른쪽 옆, 오른쪽 칸은 왼쪽 옆에 뜬다
+    private EmojiBubble bubble0;
+    private EmojiBubble bubble1;
+    private EmojiBubble bubble2;
+    private EmojiBubble bubble3;
+    private EmojiBubble bubble4;
+    private EmojiBubble bubble5;
+    private EmojiBubble bubble6;
+    private EmojiBubble bubble7;
+    private EmojiBubble[] bubbles;
 
     // 네트워크
     private Socket socket; // 연결소켓
@@ -130,6 +157,13 @@ public class LiarMindClientView extends JFrame {
     private int secondsLeft;
     private String countdownLabel = "";
 
+    // 5주차
+    public static final Color BACKGROUND = new Color(225, 240, 252);   // 화면 배경 (연한 하늘색)
+    private static final int EMOJI_COUNT = 6;                          // 캐릭터마다 이모티콘 1~6번
+    private static final String[] EMOJI_NAMES = { "웃음", "놀람", "슬픔", "의심", "억울", "엄지척" }; // 그림이 없을 때 쓸 이름
+    private static final int CHAT_EMOJI_SIZE = 36;                     // 채팅창 이모티콘 크기 = 글자 두 줄 높이
+    private final Map<String, ImageIcon> chatEmojiCache = new HashMap<>(); // 줄인 그림을 한 번만 만들어 둔다
+
     /**
      * Create the frame.
      * 화면만 만들고 보이지는 않는다. connect() 후 서버가 /loginok를 보내면 보인다.
@@ -144,6 +178,7 @@ public class LiarMindClientView extends JFrame {
         setResizable(false);
         contentPane = new JPanel();
         contentPane.setBorder(new EmptyBorder(5, 5, 5, 5));
+        contentPane.setBackground(BACKGROUND);
         setContentPane(contentPane);
         contentPane.setLayout(null);
 
@@ -163,10 +198,14 @@ public class LiarMindClientView extends JFrame {
         lblWord.setBounds(260, 40, 560, 34);
         contentPane.add(lblWord);
 
-        lblTimer = new JLabel("남은 시간 20초");
+        // 남은 시간 (5주차: 더 잘 보이게 크게, 오른쪽 위 상자로)
+        lblTimer = new JLabel("내 차례 20초");
         lblTimer.setHorizontalAlignment(SwingConstants.CENTER);
-        lblTimer.setFont(new Font("맑은 고딕", Font.BOLD, 18));
-        lblTimer.setBounds(840, 40, 220, 34);
+        lblTimer.setFont(new Font("맑은 고딕", Font.BOLD, 28));
+        lblTimer.setOpaque(true);
+        lblTimer.setBackground(Color.WHITE);
+        lblTimer.setBorder(new LineBorder(new Color(120, 170, 220), 3, true));
+        lblTimer.setBounds(840, 8, 220, 66);
         contentPane.add(lblTimer);
 
         // ── 가운데: 그림판 (560×420) ──
@@ -220,17 +259,22 @@ public class LiarMindClientView extends JFrame {
         scrollPane.setBounds(20, 520, 600, 182);
         contentPane.add(scrollPane);
 
-        textArea = new JTextArea();
-        textArea.setEditable(false);
-        textArea.setLineWrap(true);
-        textArea.setFont(new Font("맑은 고딕", Font.PLAIN, 13));
-        scrollPane.setViewportView(textArea);
+        textPane = new JTextPane(); // 글자와 이모티콘 그림을 함께 넣을 수 있는 출력창 (줄바꿈은 자동)
+        textPane.setEditable(false);
+        textPane.setFont(new Font("맑은 고딕", Font.PLAIN, 13));
+        scrollPane.setViewportView(textPane);
 
         txtInput = new JTextField();
         txtInput.setFont(new Font("맑은 고딕", Font.PLAIN, 13));
-        txtInput.setBounds(20, 710, 500, 36);
+        txtInput.setBounds(20, 710, 434, 36);
         contentPane.add(txtInput);
         txtInput.setColumns(10);
+
+        btnEmoji = new JButton("이모티콘");
+        btnEmoji.setFont(new Font("맑은 고딕", Font.PLAIN, 11));
+        btnEmoji.setMargin(new Insets(2, 2, 2, 2));
+        btnEmoji.setBounds(460, 710, 60, 36);
+        contentPane.add(btnEmoji);
 
         btnSend = new JButton("보내기");
         btnSend.setBounds(526, 710, 94, 36);
@@ -240,6 +284,7 @@ public class LiarMindClientView extends JFrame {
         colorPanel = new JPanel();
         colorPanel.setBorder(new TitledBorder(null, "펜", TitledBorder.LEADING, TitledBorder.TOP, null, null));
         colorPanel.setBounds(640, 520, 420, 76);
+        colorPanel.setBackground(BACKGROUND);
         contentPane.add(colorPanel);
         colorPanel.setLayout(null);
 
@@ -285,25 +330,34 @@ public class LiarMindClientView extends JFrame {
         btnClear.setBounds(286, 18, 128, 24);
         colorPanel.add(btnClear);
 
-        // 2줄: 굵기 3단계, 지금 도구 표시
+        // 2줄: 굵기 3단계, 다른 색(5주차), 지금 도구 표시 (5주차: 다른 색 자리를 만들려고 굵기 버튼을 좁히고 안쪽 여백을 줄임)
         btnThin = new JButton("가늘게");
         btnThin.setFont(new Font("맑은 고딕", Font.PLAIN, 12));
-        btnThin.setBounds(12, 46, 74, 24);
+        btnThin.setMargin(new Insets(2, 2, 2, 2));
+        btnThin.setBounds(12, 46, 66, 24);
         colorPanel.add(btnThin);
 
         btnMedium = new JButton("보통");
         btnMedium.setFont(new Font("맑은 고딕", Font.PLAIN, 12));
-        btnMedium.setBounds(92, 46, 74, 24);
+        btnMedium.setMargin(new Insets(2, 2, 2, 2));
+        btnMedium.setBounds(82, 46, 66, 24);
         colorPanel.add(btnMedium);
 
         btnThick = new JButton("굵게");
         btnThick.setFont(new Font("맑은 고딕", Font.PLAIN, 12));
-        btnThick.setBounds(172, 46, 74, 24);
+        btnThick.setMargin(new Insets(2, 2, 2, 2));
+        btnThick.setBounds(152, 46, 66, 24);
         colorPanel.add(btnThick);
 
-        lblTool = new JLabel("현재: 검정 · 굵기 3");
-        lblTool.setFont(new Font("맑은 고딕", Font.BOLD, 12));
-        lblTool.setBounds(258, 46, 150, 24);
+        btnMoreColor = new JButton("다른 색");
+        btnMoreColor.setFont(new Font("맑은 고딕", Font.PLAIN, 12));
+        btnMoreColor.setMargin(new Insets(2, 2, 2, 2));
+        btnMoreColor.setBounds(224, 46, 70, 24);
+        colorPanel.add(btnMoreColor);
+
+        lblTool = new JLabel("검정 · 굵기 3");
+        lblTool.setFont(new Font("맑은 고딕", Font.BOLD, 11));
+        lblTool.setBounds(300, 46, 114, 24);
         colorPanel.add(lblTool);
 
         lblRounds = new JLabel("바퀴 수");
@@ -336,22 +390,65 @@ public class LiarMindClientView extends JFrame {
         btnExit.setBounds(640, 710, 420, 36);
         contentPane.add(btnExit);
 
+        // ── 이모티콘 말풍선 (5주차): 그림판 위에 겹쳐 떠야 하므로 contentPane이 아니라 그 위층(layered pane)에 붙인다 ──
+        // 크기 124×112 (꼬리 12 + 몸통 110 + 테두리 여유 2): 프로필 칸(높이 100)의 딱 가운데에 오도록 칸 y - 6 (위아래로 6씩 나옴)
+        // 왼쪽 칸(x 20~240)은 바로 오른쪽 x 242부터 (꼬리가 왼쪽), 오른쪽 칸(x 840~)은 바로 왼쪽 x 714부터 (꼬리가 오른쪽)
+        JLayeredPane layered = getLayeredPane();
+        bubble0 = new EmojiBubble();
+        bubble0.setBounds(242, 76, 124, 112);
+        layered.add(bubble0, JLayeredPane.PALETTE_LAYER);
+
+        bubble1 = new EmojiBubble();
+        bubble1.setBounds(242, 183, 124, 112);
+        layered.add(bubble1, JLayeredPane.PALETTE_LAYER);
+
+        bubble2 = new EmojiBubble();
+        bubble2.setBounds(242, 290, 124, 112);
+        layered.add(bubble2, JLayeredPane.PALETTE_LAYER);
+
+        bubble3 = new EmojiBubble();
+        bubble3.setBounds(242, 397, 124, 112);
+        layered.add(bubble3, JLayeredPane.PALETTE_LAYER);
+
+        bubble4 = new EmojiBubble();
+        bubble4.setBounds(714, 76, 124, 112);
+        bubble4.setTailLeft(false);
+        layered.add(bubble4, JLayeredPane.PALETTE_LAYER);
+
+        bubble5 = new EmojiBubble();
+        bubble5.setBounds(714, 183, 124, 112);
+        bubble5.setTailLeft(false);
+        layered.add(bubble5, JLayeredPane.PALETTE_LAYER);
+
+        bubble6 = new EmojiBubble();
+        bubble6.setBounds(714, 290, 124, 112);
+        bubble6.setTailLeft(false);
+        layered.add(bubble6, JLayeredPane.PALETTE_LAYER);
+
+        bubble7 = new EmojiBubble();
+        bubble7.setBounds(714, 397, 124, 112);
+        bubble7.setTailLeft(false);
+        layered.add(bubble7, JLayeredPane.PALETTE_LAYER);
+
         // ── 여기부터는 화면 배치가 아닌 초기 상태와 이벤트 ──
         // (시작 버튼을 여기서 숨겨야 Design 탭에서는 버튼이 보여서 위치를 옮길 수 있다)
         slots = new ProfilePanel[] { slot0, slot1, slot2, slot3, slot4, slot5, slot6, slot7 };
+        bubbles = new EmojiBubble[] { bubble0, bubble1, bubble2, bubble3, bubble4, bubble5, bubble6, bubble7 };
+        for (EmojiBubble b : bubbles) b.setVisible(false); // 이모티콘을 받을 때만 3초 보임
         btnStart.setVisible(false); // 방장에게만 보임 (/users 받을 때 결정)
         lblRounds.setVisible(false);
         cmbRounds.setVisible(false);
         cmbRounds.setSelectedIndex(1); // 기본 2바퀴
         btnReady.setVisible(false); // 방장이 아닌 사람에게만 보임 (/users 받을 때 결정)
-        lblTimer.setText("");       // 차례·투표·정답 시간에만 표시
+        lblTimer.setVisible(false); // 차례·투표·정답 시간에만 표시
         btnNext.setEnabled(false);  // 내 차례일 때만 켜짐 (/turn)
 
         drawPanel.setView(this);    // 그림판이 서버로 /draw를 보낼 수 있게 연결
+        updateToolLabel();         // 지금 색 네모 표시 (5주차)
 
         ToolAction tool = new ToolAction();
         JButton[] toolButtons = { btnBlack, btnRed, btnBlue, btnGreen, btnYellow,
-                                  btnEraser, btnClear, btnThin, btnMedium, btnThick };
+                                  btnEraser, btnClear, btnThin, btnMedium, btnThick, btnMoreColor };
         for (JButton b : toolButtons) {
             b.setFocusPainted(false);
             b.addActionListener(tool);
@@ -365,6 +462,14 @@ public class LiarMindClientView extends JFrame {
         Myaction action = new Myaction();
         btnSend.addActionListener(action);
         txtInput.addActionListener(action);
+
+        // 이모티콘 버튼: 내 캐릭터의 이모티콘 6개를 버튼 위에 작은 창으로 보여 준다 (5주차)
+        btnEmoji.setFocusPainted(false);
+        btnEmoji.addActionListener(new ActionListener() {
+            public void actionPerformed(ActionEvent e) {
+                showEmojiPicker();
+            }
+        });
 
         btnStart.addActionListener(new ActionListener() {
             public void actionPerformed(ActionEvent e) {
@@ -497,6 +602,10 @@ public class LiarMindClientView extends JFrame {
                 break;
             }
 
+            case "/emo": // "/emo 보낸이름 번호" 이모티콘 (5주차, 보낸 사람 본인에게도 옴)
+                handleEmo(body);
+                break;
+
             case "/draw": // "/draw x1 y1 x2 y2 색RGB 굵기" → 그림판에 선분 하나
                 handleDraw(body);
                 break;
@@ -610,6 +719,10 @@ public class LiarMindClientView extends JFrame {
             else if (src == btnGreen)  { drawPanel.setPenColor(btnGreen.getBackground()); colorName = "초록"; }
             else if (src == btnYellow) { drawPanel.setPenColor(btnYellow.getBackground()); colorName = "노랑"; }
             else if (src == btnEraser) { drawPanel.setEraser(true); }
+            else if (src == btnMoreColor) { // 5주차: 자바 기본 색 고르기 창. 취소하면 null이 와서 그대로 둔다
+                Color c = JColorChooser.showDialog(LiarMindClientView.this, "다른 색 고르기", drawPanel.getPenColor());
+                if (c != null) { drawPanel.setPenColor(c); colorName = "다른 색"; }
+            }
             else if (src == btnThin)   { drawPanel.setPenWidth(3); penWidth = 3; }
             else if (src == btnMedium) { drawPanel.setPenWidth(6); penWidth = 6; }
             else if (src == btnThick)  { drawPanel.setPenWidth(12); penWidth = 12; }
@@ -621,9 +734,22 @@ public class LiarMindClientView extends JFrame {
     private String colorName = "검정";
     private int penWidth = 3;
 
+    // 지금 도구 표시 (5주차: 글자 앞에 지금 색의 작은 네모)
     private void updateToolLabel() {
-        if (drawPanel.isEraser()) lblTool.setText("현재: 지우개");
-        else lblTool.setText("현재: " + colorName + " · 굵기 " + penWidth);
+        if (drawPanel.isEraser()) {
+            lblTool.setIcon(null);
+            lblTool.setText("지우개");
+            return;
+        }
+        BufferedImage swatch = new BufferedImage(12, 12, BufferedImage.TYPE_INT_RGB);
+        Graphics2D g = swatch.createGraphics();
+        g.setColor(drawPanel.getPenColor());
+        g.fillRect(0, 0, 12, 12);
+        g.setColor(Color.GRAY);
+        g.drawRect(0, 0, 11, 11);
+        g.dispose();
+        lblTool.setIcon(new ImageIcon(swatch));
+        lblTool.setText(colorName + " · 굵기 " + penWidth);
     }
 
     // "/users 민지,철수,영희" → 앞에서부터 프로필 칸 채우기, 첫 번째가 방장
@@ -698,13 +824,17 @@ public class LiarMindClientView extends JFrame {
     }
 
     private void showCountdown() {
+        boolean hurry = secondsLeft <= 5; // 5초 이하면 글자와 테두리를 빨간색으로
         lblTimer.setText(countdownLabel + " " + Math.max(secondsLeft, 0) + "초");
-        lblTimer.setForeground(secondsLeft <= 5 ? Color.RED : new Color(40, 40, 40)); // 5초 이하면 빨간색
+        lblTimer.setForeground(hurry ? Color.RED : new Color(40, 40, 40));
+        lblTimer.setBorder(new LineBorder(hurry ? Color.RED : new Color(120, 170, 220), 3, true));
+        lblTimer.setVisible(true);
     }
 
     private void stopCountdown() {
         if (countdown != null) countdown.stop();
         lblTimer.setText("");
+        lblTimer.setVisible(false);
     }
 
     // "/word 과일 사과" → 제시어 표시, "/word 과일 ?" → 라이어 표시 (게임 시작)
@@ -986,9 +1116,106 @@ public class LiarMindClientView extends JFrame {
     }
 
     // 채팅창에 출력 (EDT에서만 부른다)
+    // 5주차: JTextPane은 append()가 없으므로 문서(StyledDocument) 끝에 글자를 넣는다
     public void AppendText(String msg) {
-        textArea.append(msg + "\n");
-        textArea.setCaretPosition(textArea.getText().length());
+        StyledDocument doc = textPane.getStyledDocument();
+        try {
+            doc.insertString(doc.getLength(), msg + "\n", null);
+        } catch (BadLocationException e) {
+            // 문서 끝에 넣으므로 일어나지 않음
+        }
+        textPane.setCaretPosition(doc.getLength()); // 맨 아래로 스크롤
+    }
+
+    // 채팅창에 "[이름] (이모티콘 그림)" 한 줄 (5주차, 그림이 없으면 감정 이름을 글자로)
+    private void appendEmoji(String name, ImageIcon icon, String fallback) {
+        StyledDocument doc = textPane.getStyledDocument();
+        try {
+            doc.insertString(doc.getLength(), "[" + name + "] ", null);
+            if (icon != null) {
+                SimpleAttributeSet pic = new SimpleAttributeSet();
+                StyleConstants.setIcon(pic, icon); // 이 속성을 가진 글자 한 칸이 그림으로 보인다
+                doc.insertString(doc.getLength(), " ", pic);
+            } else {
+                doc.insertString(doc.getLength(), "(" + fallback + ")", null);
+            }
+            doc.insertString(doc.getLength(), "\n", null);
+        } catch (BadLocationException e) {
+            // 문서 끝에 넣으므로 일어나지 않음
+        }
+        textPane.setCaretPosition(doc.getLength());
+    }
+
+    // "/emo 보낸이름 번호" → 채팅창에 작은 그림, 보낸 사람 프로필 칸 옆에 큰 그림 말풍선 3초 (5주차)
+    // 그림은 보낸 사람의 캐릭터 번호(/avatars) 폴더에서 고른다
+    private void handleEmo(String body) {
+        String[] v = body.trim().split(" ");
+        if (v.length != 2) return;
+        String name = v[0];
+        int number;
+        try {
+            number = Integer.parseInt(v[1]);
+        } catch (NumberFormatException e) {
+            return;
+        }
+        if (number < 1 || number > EMOJI_COUNT) return;
+        int avatar = avatars.getOrDefault(name, 0);
+        String fallback = EMOJI_NAMES[number - 1];
+
+        appendEmoji(name, chatEmoji(avatar, number), fallback);
+
+        for (int i = 0; i < userNames.length && i < bubbles.length; i++) {
+            if (userNames[i].equals(name)) {
+                bubbles[i].showEmoji(ProfilePanel.loadEmoji(true, avatar, number), fallback);
+                break;
+            }
+        }
+    }
+
+    // 채팅창용 이모티콘: 64px 그림을 글자 두 줄 높이로 줄인 것 (한 번만 만들어 둔다)
+    private ImageIcon chatEmoji(int avatar, int number) {
+        String key = avatar + "/" + number;
+        if (!chatEmojiCache.containsKey(key)) {
+            ImageIcon src = ProfilePanel.loadEmoji(false, avatar, number);
+            ImageIcon small = null;
+            if (src != null) {
+                Image img = src.getImage().getScaledInstance(CHAT_EMOJI_SIZE, CHAT_EMOJI_SIZE, Image.SCALE_SMOOTH);
+                small = new ImageIcon(img);
+            }
+            chatEmojiCache.put(key, small);
+        }
+        return chatEmojiCache.get(key);
+    }
+
+    // 이모티콘 선택 창: 내 캐릭터의 1~6번을 큰 그림(emoji_big) 버튼으로. 누르면 "/emo 번호"를 보내고 닫힌다 (5주차)
+    // JPopupMenu라서 바깥을 누르면 저절로 닫힌다
+    private void showEmojiPicker() {
+        final JPopupMenu picker = new JPopupMenu();
+        JPanel grid = new JPanel(new GridLayout(2, 3, 6, 6));
+        grid.setBorder(new EmptyBorder(6, 6, 6, 6));
+        grid.setBackground(BACKGROUND);
+        int myAvatar = avatars.getOrDefault(UserName, 0);
+        for (int n = 1; n <= EMOJI_COUNT; n++) {
+            final int number = n;
+            ImageIcon icon = ProfilePanel.loadEmoji(true, myAvatar, n);
+            JButton b = icon != null ? new JButton(icon) : new JButton(EMOJI_NAMES[n - 1]); // 그림이 없으면 이름 버튼
+            b.setToolTipText(EMOJI_NAMES[n - 1]);
+            b.setFont(new Font("맑은 고딕", Font.BOLD, 13));
+            b.setBackground(Color.WHITE);
+            b.setFocusPainted(false);
+            if (icon == null) b.setPreferredSize(new Dimension(90, 50));
+            b.addActionListener(new ActionListener() {
+                public void actionPerformed(ActionEvent e) {
+                    SendMessage("/emo " + number); // 화면에는 서버가 돌려준 /emo로 표시된다 (채팅과 같은 방식)
+                    picker.setVisible(false);
+                    txtInput.requestFocus();
+                }
+            });
+            grid.add(b);
+        }
+        picker.add(grid);
+        Dimension size = picker.getPreferredSize();
+        picker.show(btnEmoji, btnEmoji.getWidth() - size.width, -size.height); // 버튼 바로 위, 오른쪽 끝을 맞춰서
     }
 
     // Server에게 network로 전송
