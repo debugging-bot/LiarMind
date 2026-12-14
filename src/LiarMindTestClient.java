@@ -1,7 +1,6 @@
-// LiarMindTestClient.java (서버 테스트용 콘솔 클라이언트)
-// 팀원 B의 GUI 클라이언트가 완성되기 전에 서버를 혼자 테스트하기 위한 프로그램
-// 실행 후 콘솔에 명령어를 직접 입력하면 그대로 서버로 전송된다. 예) /chat 안녕  /exit
-// 이클립스: Run Configurations > Arguments 에 "닉네임" 또는 "닉네임 IP 포트" 입력
+// LiarMindTestClient.java - 서버 테스트용 콘솔 클라이언트
+// GUI 나오기 전에 서버 혼자 테스트하려고 만듦. 입력한 명령어를 그대로 보냄
+// Run Configurations > Arguments: 닉네임 [IP 포트]
 
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
@@ -21,7 +20,7 @@ public class LiarMindTestClient {
             DataInputStream dis = new DataInputStream(socket.getInputStream());
             DataOutputStream dos = new DataOutputStream(socket.getOutputStream());
 
-            // 서버 메시지를 받아서 출력하는 스레드 (수업 예제의 ListenNetwork와 같은 역할)
+            // 받은 메시지 출력 (ListenNetwork 역할)
             Thread listen = new Thread(() -> {
                 try {
                     while (true) {
@@ -44,7 +43,7 @@ public class LiarMindTestClient {
                 dos.writeUTF(line);
                 if (line.equals("/exit")) break;
             }
-            Thread.sleep(300); // 마지막 응답을 볼 시간
+            Thread.sleep(300); // 마지막 응답 보려고
         } catch (IOException | InterruptedException e) {
             System.out.println("접속 실패: " + e.getMessage());
         }

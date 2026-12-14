@@ -1,8 +1,5 @@
-// WordBank.java (제시어 목록) - 3주차 새로 작성
-//  - 프로젝트 폴더의 words.txt를 읽어서 "카테고리 -> 제시어들"로 저장한다.
-//  - words.txt 한 줄 형식: 카테고리,제시어   (# 으로 시작하는 줄과 빈 줄은 무시)
-//  - 파일이 없거나 읽을 수 없으면 아래 기본 목록을 쓴다 (서버가 멈추지 않게)
-//  - 서버 시작 때 한 번 만들고 그 뒤에는 읽기만 하므로 동기화가 필요 없다
+// WordBank.java - words.txt 제시어 목록 (3주차)
+// 한 줄에 카테고리,제시어 (#이나 빈 줄은 건너뜀). 파일이 없으면 기본 목록 사용
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -17,12 +14,12 @@ import java.util.Random;
 
 public class WordBank {
     private final Map<String, List<String>> map = new LinkedHashMap<>();
-    private String source; // 어디서 읽었는지 (서버 로그용)
+    private String source; // 로그용
 
     public WordBank(String fileName) {
         Path path = Paths.get(fileName);
         try {
-            // 한글이 깨지지 않도록 UTF-8로 읽는다
+            // 한글 때문에 UTF-8
             for (String line : Files.readAllLines(path, StandardCharsets.UTF_8)) {
                 add(line);
             }
@@ -48,12 +45,12 @@ public class WordBank {
         if (cw.length < 2) return;
         String category = cw[0].trim();
         String word = cw[1].trim();
-        // 메시지는 공백으로 나누므로 카테고리에는 공백이 있으면 안 된다
+        // 카테고리에 공백 있으면 메시지가 깨짐
         if (category.isEmpty() || word.isEmpty() || category.contains(" ")) return;
         map.computeIfAbsent(category, k -> new ArrayList<>()).add(word);
     }
 
-    // 카테고리 하나를 고르고 그 안에서 제시어 하나를 고른다 -> {카테고리, 제시어}
+    // 카테고리 하나 고르고 그 안에서 제시어 하나
     public String[] pick(Random random) {
         List<String> categories = new ArrayList<>(map.keySet());
         String category = categories.get(random.nextInt(categories.size()));

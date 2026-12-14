@@ -1,12 +1,6 @@
-// GameRoom.java (게임 진행 상태) - 3주차 새로 작성, 4주차 수정
-//  - 4주차: 준비(레디), 그리는 순서 무작위, 동점이면 동점자끼리 다시 투표
-//  - 5주차: 재투표에서 또 동점이면 라이어 승리 대신, 한 명으로 정해질 때까지 계속 다시 투표
-//  - 스레드가 아니라, 여러 UserService 스레드와 타이머 스레드가 함께 쓰는 "공유 객체"다.
-//    그래서 상태를 읽고 바꾸는 public 메소드는 모두 synchronized (한 번에 한 스레드만 들어옴).
-//  - 네트워크를 모른다: 소켓이나 UserService 대신 "이름"으로 사람을 구분하고,
-//    보낼 메시지는 직접 보내지 않고 Outbox(보낼 목록)에 담는다.
-//    4주차: Outbox를 잠금 안에서 "보낼 메시지 줄"에 넣고, 서버의 보내는 스레드 하나가 순서대로 보낸다.
-//    (1주차 규칙: 잠금을 쥔 채로 다른 사람의 잠금을 잡거나 네트워크로 보내지 않는다)
+// GameRoom.java - 게임 진행 상태 (3주차에 만들고 4, 5주차에 수정)
+// 스레드는 아니고 UserService 스레드들과 타이머 스레드가 같이 쓰는 객체라서 public 메소드는 다 synchronized
+// 소켓은 안 쓰고 이름으로만 구분함. 보낼 메시지는 Outbox에 담아서 줄에 넣음
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -24,23 +18,23 @@ public class GameRoom {
     // 게임 단계
     public enum Phase { WAITING, DRAWING, VOTING, GUESSING }
 
-    public static final int MIN_PLAYERS = 3;    // 라이어 1명 + 시민 2명 이상
-    public static final int MAX_ROUNDS = 3;     // 바퀴 수는 1~3
-    public static final int TURN_SECONDS = 20;  // 한 사람이 그리는 시간
+    public static final int MIN_PLAYERS = 3; // 라이어 1 + 시민 2
+    public static final int MAX_ROUNDS = 3; // 1~3바퀴
+    public static final int TURN_SECONDS = 20; // 한 명 그리는 시간
     public static final int VOTE_SECONDS = 30;  // 투표 시간
     public static final int GUESS_SECONDS = 20; // 라이어 정답 시간
 
-    // 보낼 메시지 하나: to가 null이면 모두에게, 아니면 그 이름의 사람에게만
+    // 보낼 메시지 하나 (to가 null이면 모두에게)
     public static class Out {
         public final String to;
         public final String msg;
         Out(String to, String msg) { this.to = to; this.msg = msg; }
     }
 
-    // GameRoom 메소드가 돌려주는 결과: 보낼 메시지 목록 + 타이머 요청 + 게임이 끝났는지
+    // 보낼 메시지 목록, 타이머 요청, 게임 끝났는지
     public static class Outbox {
         public final List<Out> list = new ArrayList<>();
-        public int timerSeconds = 0;   // 0보다 크면 서버가 이 시간 뒤에 onTimeout(timerToken)을 부른다
+        public int timerSeconds = 0; // 0보다 크면 이 시간 뒤에 onTimeout 호출
         public int timerToken = 0;
         public boolean gameEnded = false;
 
@@ -52,20 +46,19 @@ public class GameRoom {
     private final Random random = new Random();
 
     private Phase phase = Phase.WAITING;
-    private List<String> players = new ArrayList<>();       // 이번 게임 참가자 (그리는 순서 = 접속 순서)
-    private final Map<String, Integer> scores = new LinkedHashMap<>(); // 점수 (게임이 끝나도 유지)
+    private List<String> players = new ArrayList<>(); // 이번 판 참가자 = 그리는 순서 (시작할 때 섞음)
+    private final Map<String, Integer> scores = new LinkedHashMap<>(); // 점수는 판이 끝나도 유지
     private String liar, category, word;
     private int rounds, round, turnIndex;
     private final Map<String, String> votes = new HashMap<>(); // 투표한 사람 -> 지목한 사람
-    private final Set<String> ready = new LinkedHashSet<>();   // 준비한 사람 (대기실에서만, 방장 제외)
-    private List<String> candidates = null; // 다시 투표할 때의 후보(동점자). null이면 모든 참가자가 후보
-    private int revoteCount = 0;            // 이번 투표에서 다시 투표한 횟수 (안내 메시지용)
+    private final Set<String> ready = new LinkedHashSet<>(); // 준비한 사람 (방장 제외)
+    private List<String> candidates = null; // 재투표 후보, null이면 전부
+    private int revoteCount = 0; // 재투표 몇 번째인지
 
-    // 단계가 바뀔 때마다 1씩 늘린다. 타이머가 울렸을 때 번호가 다르면 이미 지난 단계의 타이머라서 무시
+    // 단계 번호. 타이머가 울렸을 때 번호가 다르면 지난 타이머라서 무시
     private int phaseToken = 0;
 
-    // 보낼 메시지 줄: GameRoom이 잠금 안에서 Outbox를 이 줄에 넣고, 서버의 보내는 스레드 하나가 순서대로 꺼내 보낸다
-    // (잠금 밖에서 각자 보내면, 먼저 만든 메시지가 나중에 도착하는 일이 생긴다)
+    // 보낼 메시지 줄. 잠금 안에서 넣어야 순서가 안 바뀜
     private final BlockingQueue<Outbox> outQueue;
 
     public GameRoom(WordBank words, BlockingQueue<Outbox> outQueue) {
@@ -73,7 +66,7 @@ public class GameRoom {
         this.outQueue = outQueue;
     }
 
-    // ───── 서버가 부르는 메소드: 결과 Outbox를 줄에 넣기만 하고 돌아간다 (전송은 보내는 스레드가) ─────
+    // 서버에서 부르는 메소드 (결과는 줄에 넣기만 함)
     public synchronized void toggleReady(String requester, List<String> names) { post(toggleReady0(requester, names)); }
     public synchronized void usersChanged(List<String> names) { post(usersChanged0(names)); }
     public synchronized void start(String requester, List<String> names, String body) { post(start0(requester, names, body)); }
@@ -83,7 +76,7 @@ public class GameRoom {
     public synchronized void onTimeout(int token) { post(onTimeout0(token)); }
     public synchronized void playerLeft(String name) { post(playerLeft0(name)); }
 
-    // 잠금 안에서 줄에 넣으므로, 줄의 순서 = GameRoom이 상태를 바꾼 순서
+    // 잠금 안에서 넣으니까 줄 순서 = 상태 바뀐 순서
     private void post(Outbox box) {
         if (!box.list.isEmpty() || box.timerSeconds > 0) outQueue.add(box);
     }
@@ -92,30 +85,29 @@ public class GameRoom {
         return phase;
     }
 
-    // 전체 지우기는 대기실에서만 (게임 중에는 앞사람들의 그림까지 지워지므로 지우개만 쓴다)
+    // 전체 지우기는 대기실에서만 (게임 중엔 /clear 이름으로 그린 사람 선만)
     public synchronized boolean canClear() {
         return phase == Phase.WAITING;
     }
 
-    // 지금 이 사람이 그릴 수 있는가 (대기실에서는 누구나, 게임 중에는 그릴 차례인 사람만)
+    // 대기실은 누구나, 게임 중엔 차례인 사람만
     public synchronized boolean canDraw(String name) {
         if (phase == Phase.WAITING) return true;
         return phase == Phase.DRAWING && name.equals(currentDrawer());
     }
 
-    // ───── 준비: /ready (누를 때마다 준비 ↔ 준비 취소) ─────
-    // names = 서버가 UserVec 잠금 안에서 복사해 준 접속자 목록 (0번이 방장)
+    // /ready: 누를 때마다 준비/취소
+    // names: 서버가 복사해 준 접속자 목록 (0번 방장)
     private Outbox toggleReady0(String requester, List<String> names) {
         Outbox box = new Outbox();
         if (phase != Phase.WAITING) { box.one(requester, "/system 게임 중에는 준비를 바꿀 수 없습니다."); return box; }
         if (!names.isEmpty() && names.get(0).equals(requester)) { box.one(requester, "/system 방장은 준비하지 않아도 됩니다."); return box; }
-        if (!ready.remove(requester)) ready.add(requester); // 있으면 빼고(취소), 없으면 넣는다(준비)
+        if (!ready.remove(requester)) ready.add(requester); // 있으면 취소, 없으면 준비
         box.all(readyMessage());
         return box;
     }
 
-    // 입장·퇴장으로 접속자 목록이 바뀌었을 때: 나간 사람, 새로 방장이 된 사람을 준비 목록에서 빼고 모두에게 다시 알린다
-    // (새로 들어온 사람도 이 메시지로 누가 준비했는지 알 수 있다)
+    // 접속자가 바뀌면 나간 사람이랑 새 방장을 준비 목록에서 빼고 다시 알림
     private Outbox usersChanged0(List<String> names) {
         Outbox box = new Outbox();
         ready.retainAll(names);
@@ -129,8 +121,8 @@ public class GameRoom {
         return ready.isEmpty() ? "/ready" : "/ready " + String.join(",", ready);
     }
 
-    // ───── 게임 시작: /start 바퀴수 ─────
-    // names = 서버가 UserVec 잠금 안에서 복사해 준 접속자 목록 (0번이 방장)
+    // /start 바퀴수
+    // names: 접속자 목록 (0번 방장)
     private Outbox start0(String requester, List<String> names, String body) {
         Outbox box = new Outbox();
         if (phase != Phase.WAITING) { box.one(requester, "/system 이미 게임이 진행 중입니다."); return box; }
@@ -148,8 +140,8 @@ public class GameRoom {
         if (!notReady.isEmpty()) { box.one(requester, "/system 아직 준비하지 않은 사람이 있습니다: " + String.join(", ", notReady)); return box; }
 
         players = new ArrayList<>(names);
-        Collections.shuffle(players, random); // 그리는 순서를 무작위로 (방장이 늘 먼저 그리지 않게)
-        ready.clear();                        // 다음 판은 다시 준비해야 시작
+        Collections.shuffle(players, random); // 방장이 항상 먼저 그리지 않게
+        ready.clear(); // 다음 판은 다시 준비
         for (String p : players) scores.putIfAbsent(p, 0);
         rounds = r;
         round = 1;
@@ -161,8 +153,8 @@ public class GameRoom {
         word = cw[1];
         liar = players.get(random.nextInt(players.size()));
 
-        box.all("/clear"); // 대기실 낙서를 지우고 시작 (2주차 남은 문제)
-        box.all(readyMessage()); // 준비 목록이 비었음을 알림
+        box.all("/clear"); // 대기실 낙서 지우고 시작
+        box.all(readyMessage()); // 준비 목록 비움
         box.all("/system 게임을 시작합니다. (" + rounds + "바퀴, " + players.size() + "명)");
         box.all("/system 그리는 순서: " + String.join(" → ", players));
         for (String p : players) {
@@ -173,7 +165,7 @@ public class GameRoom {
         return box;
     }
 
-    // ───── 다음 차례: /next (그리는 사람이 직접 누름) ─────
+    // /next (그리는 사람만)
     private Outbox next0(String requester) {
         Outbox box = new Outbox();
         if (phase != Phase.DRAWING || !requester.equals(currentDrawer())) {
@@ -184,7 +176,7 @@ public class GameRoom {
         return box;
     }
 
-    // ───── 투표: /vote 이름 ─────
+    // /vote 이름
     private Outbox vote0(String voter, String body) {
         Outbox box = new Outbox();
         String target = body.trim();
@@ -200,7 +192,7 @@ public class GameRoom {
         return box;
     }
 
-    // ───── 라이어 정답: /guess 단어 ─────
+    // /guess 단어
     private Outbox guess0(String guesser, String body) {
         Outbox box = new Outbox();
         if (phase != Phase.GUESSING || !guesser.equals(liar)) {
@@ -214,10 +206,10 @@ public class GameRoom {
         return box;
     }
 
-    // ───── 타이머가 울림 (타이머 스레드가 부름) ─────
+    // 타이머 스레드가 부름
     private Outbox onTimeout0(int token) {
         Outbox box = new Outbox();
-        if (token != phaseToken) return box; // 이미 다음 단계로 넘어간 뒤의 타이머: 무시
+        if (token != phaseToken) return box; // 지난 단계 타이머면 무시
         switch (phase) {
             case DRAWING:
                 box.all("/system " + currentDrawer() + "님의 시간이 끝났습니다.");
@@ -237,7 +229,7 @@ public class GameRoom {
         return box;
     }
 
-    // ───── 게임 중에 누가 나감 (logout에서 부름) ─────
+    // 게임 중 퇴장 (logout에서 부름)
     private Outbox playerLeft0(String name) {
         Outbox box = new Outbox();
         scores.remove(name);
@@ -246,7 +238,7 @@ public class GameRoom {
         boolean wasDrawer = phase == Phase.DRAWING && name.equals(currentDrawer());
         int idx = players.indexOf(name);
         players.remove(idx);
-        if (idx < turnIndex) turnIndex--; // 앞사람이 빠지면 지금 차례 번호가 한 칸 당겨짐
+        if (idx < turnIndex) turnIndex--; // 앞사람이 빠지면 차례 번호도 하나 당김
 
         if (name.equals(liar) || players.size() < MIN_PLAYERS) {
             box.all("/system " + (name.equals(liar) ? "라이어가 나가서" : "인원이 부족해서") + " 게임을 중단합니다.");
@@ -259,10 +251,10 @@ public class GameRoom {
             else startTurn(box);
         } else if (phase == Phase.VOTING) {
             votes.remove(name);
-            votes.values().removeIf(t -> t.equals(name)); // 나간 사람을 지목한 표는 무효
+            votes.values().removeIf(t -> t.equals(name)); // 나간 사람한테 들어간 표는 무효
             if (candidates != null) {
                 candidates.remove(name);
-                if (candidates.size() == 1) { // 동점자 중 한 명이 나가서 후보가 한 명만 남음 -> 그 사람으로 정한다
+                if (candidates.size() == 1) { // 후보가 한 명만 남으면 그 사람으로
                     box.all("/system 동점자 " + name + "님이 나가서 " + candidates.get(0) + "님으로 정합니다.");
                     decide(box, candidates.get(0));
                     return box;
@@ -273,7 +265,7 @@ public class GameRoom {
         return box;
     }
 
-    // ─────────── 아래는 내부 동작 (이미 잠금 안에서만 불림) ───────────
+    // 여기부터는 잠금 안에서만 불림
 
     private String currentDrawer() {
         return players.get(turnIndex);
@@ -301,7 +293,7 @@ public class GameRoom {
         phase = Phase.VOTING;
         phaseToken++;
         votes.clear();
-        candidates = null;  // 첫 투표는 모든 참가자가 후보
+        candidates = null; // 첫 투표는 전원 후보
         revoteCount = 0;
         box.all("/votestart");
         box.all("/system 라이어라고 생각하는 사람에게 투표하세요. (" + VOTE_SECONDS + "초)");
@@ -309,17 +301,14 @@ public class GameRoom {
         box.timerToken = phaseToken;
     }
 
-    // 투표할 수 있는 사람 수 (모두 투표하면 바로 집계)
+    // 모두 투표하면 바로 집계
     private int voterCount() {
         return players.size();
     }
 
-    // 표를 세서 가장 많이 받은 사람을 찾는다
-    //  - 아무도 투표하지 않음 -> 라이어를 못 찾은 것 (라이어 승리)
-    //  - 동점 -> 한 명으로 정해질 때까지 동점자들만 후보로 다시 투표 (라이어가 동점자 안에 있든 없든)
-    //    동점자들이 서로 변호하고 토론하는 시간을 주기 위해서다.
-    //    끝없이 반복되지는 않는다: 누군가 표를 바꾸거나 투표하지 않으면 동점이 깨지고,
-    //    아무도 투표하지 않으면 위의 "투표 없음"으로 끝난다.
+    // 표 세기
+    // 아무도 안 찍으면 라이어 승리, 동점이면 동점자끼리 다시 투표
+    // 표를 바꾸거나 안 찍는 사람이 있으면 동점이 깨지니까 끝없이 돌지는 않음
     private void finishVote(Outbox box) {
         Map<String, Integer> count = new LinkedHashMap<>();
         for (String t : votes.values()) count.merge(t, 1, Integer::sum);
@@ -343,9 +332,9 @@ public class GameRoom {
         }
     }
 
-    // 동점자들만 후보로 다시 투표 (30초). 서버가 후보 이름을 /votestart 뒤에 붙여 보낸다 (다시 동점이면 또 부름)
+    // 동점자만 후보로 다시 투표 (또 동점이면 또 부름)
     private void startRevote(Outbox box, List<String> tied) {
-        phaseToken++;       // 첫 투표의 30초 타이머는 무효
+        phaseToken++; // 첫 투표 타이머 무효
         votes.clear();
         candidates = new ArrayList<>(tied);
         revoteCount++;
@@ -356,7 +345,7 @@ public class GameRoom {
         box.timerToken = phaseToken;
     }
 
-    // 지목된 사람이 정해졌을 때: 라이어가 아니면 라이어 승리, 라이어면 정답 기회
+    // 지목된 사람이 라이어가 아니면 라이어 승리, 맞으면 정답 기회
     private void decide(Outbox box, String chosen) {
         if (!chosen.equals(liar)) {
             box.all("/system " + chosen + "님은 라이어가 아닙니다.");
@@ -371,7 +360,7 @@ public class GameRoom {
         }
     }
 
-    // 결과 전송, 점수 반영, 대기실로 돌아감
+    // 결과, 점수 보내고 대기실로
     private void endGame(Outbox box, String winner) {
         if (winner.equals("CITIZEN")) {
             for (String p : players) if (!p.equals(liar)) scores.merge(p, 1, Integer::sum);
@@ -381,7 +370,7 @@ public class GameRoom {
         box.all("/result " + winner + " " + liar + " " + word);
         box.all("/score " + scoreList());
         phase = Phase.WAITING;
-        phaseToken++;  // 남아 있는 타이머를 모두 무효로
+        phaseToken++; // 남은 타이머 무효
         votes.clear();
         candidates = null;
         revoteCount = 0;
